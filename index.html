@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GitHub Stargazers Pro</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background-color: #0d1117; color: #c9d1d9; }
+        .glass-card {
+            background: rgba(22, 27, 34, 0.8);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(48, 54, 61, 1);
+            border-radius: 12px;
+        }
+        input, select {
+            background: #0d1117 !important;
+            border: 1px solid #30363d !important;
+            color: #f0f6fc !important;
+        }
+        input:focus { border-color: #238636 !important; outline: none; }
+        .btn-primary { background-color: #238636; transition: all 0.2s; }
+        .btn-primary:hover { background-color: #2ea043; }
+        .btn-primary:disabled { background-color: #30363d; cursor: not-allowed; }
+        .btn-secondary { background-color: #21262d; border: 1px solid #30363d; }
+        .btn-secondary:hover { background-color: #30363d; }
+        .btn-danger { background-color: #21262d; border: 1px solid #f85149; color: #f85149; }
+        .btn-danger:hover { background-color: #f8514922; }
+        .progress-track { background-color: #21262d; border-radius: 999px; overflow: hidden; }
+        .progress-fill { background-color: #238636; transition: width 0.2s ease; }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+    <div class="glass-card w-full max-w-lg p-8 shadow-2xl">
+        <h1 class="text-3xl font-bold text-center mb-8 text-white">GitHub Stargazers Data</h1>
+
+        <div class="space-y-4">
+            <!-- Inputs -->
+            <div>
+                <input type="text" id="repoUrl" placeholder="Enter GitHub Repository URL (e.g., https://github.com/owner/repo)" class="w-full p-3 rounded-md text-sm">
+            </div>
+            <div>
+                <input type="password" id="token" placeholder="Enter GitHub Personal Access Token (PAT)" class="w-full p-3 rounded-md text-sm">
+            </div>
+
+            <!-- Date Range Picker (Hidden by default, shown when needed) -->
+            <div id="dateRangeContainer" class="grid grid-cols-2 gap-4 hidden">
+                <div>
+                    <label class="block text-xs text-gray-400 mb-1">Start Date</label>
+                    <input type="date" id="startDate" class="w-full p-2 rounded-md text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs text-gray-400 mb-1">End Date</label>
+                    <input type="date" id="endDate" class="w-full p-2 rounded-md text-sm">
+                </div>
+            </div>
+
+            <!-- Action Buttons -->
+            <div class="flex flex-col gap-3 pt-4">
+                <button id="btnAll" onclick="fetchData('all')" class="btn-primary text-white font-semibold py-3 rounded-md">Fetch All Stargazers</button>
+                <button id="btn24h" onclick="fetchData('24h')" class="btn-primary text-white font-semibold py-3 rounded-md">Fetch Last 24 Hours</button>
+                <button id="btnToggleRange" onclick="toggleDateRange()" class="btn-secondary text-white font-semibold py-3 rounded-md">Fetch Custom Range</button>
+                <button id="customFetchBtn" onclick="fetchData('custom')" class="btn-primary text-white font-semibold py-3 rounded-md hidden">Execute Custom Fetch</button>
+                <button id="cancelBtn" onclick="cancelFetch()" class="btn-danger font-semibold py-3 rounded-md hidden">Cancel</button>
+            </div>
+
+            <!-- Status & Progress -->
+            <div id="status" class="text-center text-sm mt-4 text-gray-400"></div>
+            <div id="progressContainer" class="hidden">
+                <div class="progress-track h-2 w-full">
+                    <div id="progressFill" class="progress-fill h-2" style="width:0%"></div>
+                </div>
+            </div>
+
+            <div id="downloadContainer" class="hidden flex flex-col gap-3 mt-6 pt-6 border-t border-gray-800">
+                <p class="text-center text-green-400 font-medium">Fetch Complete! <span id="count"></span> stars found.</p>
+                <div class="flex gap-4">
+                    <button onclick="download('csv')" class="flex-1 btn-secondary py-2 rounded-md">Download CSV</button>
+                    <button onclick="download('tsv')" class="flex-1 btn-secondary py-2 rounded-md">Download TSV</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ---------------------------------------------------------------
+        // State
+        // ---------------------------------------------------------------
+        let stargazersData = [];
+        let activeController = null;
+
+        const els = {
+            repoUrl: () => document.getElementById('repoUrl'),
+            token: () => document.getElementById('token'),
+            status: () => document.getElementById('status'),
+            downloadContainer: () => document.getElementById('downloadContainer'),
+            progressContainer: () => document.getElementById('progressContainer'),
+            progressFill: () => document.getElementById('progressFill'),
+            cancelBtn: () => document.getElementById('cancelBtn'),
+        };
+
+        // ---------------------------------------------------------------
+        // Persistence (session-only; nothing goes to localStorage unless
+        // the user explicitly opts in, and the PAT is never persisted)
+        // ---------------------------------------------------------------
+        window.addEventListener('DOMContentLoaded', () => {
+            const savedRepo = sessionStorage.getItem('stargazers_repoUrl');
+            if (savedRepo) els.repoUrl().value = savedRepo;
+
+            document.addEventListener('input', (e) => {
+                if (e.target && e.target.id === 'repoUrl') {
+                    sessionStorage.setItem('stargazers_repoUrl', e.target.value);
+                }
+            });
+        });
+
+        function toggleDateRange() {
+            const container = document.getElementById('dateRangeContainer');
+            const execBtn = document.getElementById('customFetchBtn');
+            container.classList.toggle('hidden');
+            execBtn.classList.toggle('hidden');
+        }
+
+        // ---------------------------------------------------------------
+        // UI helpers
+        // ---------------------------------------------------------------
+        function setBusy(isBusy) {
+            ['btnAll', 'btn24h', 'btnToggleRange', 'customFetchBtn'].forEach(id => {
+                document.getElementById(id).disabled = isBusy;
+            });
+            els.cancelBtn().classList.toggle('hidden', !isBusy);
+            els.progressContainer().classList.toggle('hidden', !isBusy);
+            if (!isBusy) els.progressFill().style.width = '0%';
+        }
+
+        function setProgress(pct) {
+            els.progressFill().style.width = `${Math.min(100, Math.max(0, pct))}%`;
+        }
+
+        function cancelFetch() {
+            if (activeController) {
+                activeController.abort();
+                els.status().innerText = 'Cancelling...';
+            }
+        }
+
+        // ---------------------------------------------------------------
+        // Networking: retry with exponential backoff, rate-limit aware
+        // ---------------------------------------------------------------
+        async function githubRequest(url, token, signal, maxRetries = 5) {
+            let attempt = 0;
+            while (true) {
+                const response = await fetch(url, {
+                    headers: {
+                        'Authorization': `token ${token}`,
+                        'Accept': 'application/vnd.github.v3.star+json'
+                    },
+                    signal
+                });
+
+                // Respect rate-limit headers to pace requests dynamically.
+                const remaining = Number(response.headers.get('x-ratelimit-remaining'));
+                const resetAt = Number(response.headers.get('x-ratelimit-reset'));
+
+                if (response.status === 403 || response.status === 429) {
+                    const isRateLimit = response.headers.get('x-ratelimit-remaining') === '0'
+                        || response.status === 429;
+                    if (isRateLimit && attempt < maxRetries) {
+                        attempt++;
+                        let waitMs;
+                        if (!Number.isNaN(resetAt) && remaining === 0) {
+                            waitMs = Math.max(0, resetAt * 1000 - Date.now()) + 250;
+                        } else {
+                            waitMs = Math.min(30000, 500 * (2 ** attempt));
+                        }
+                        els.status().innerText = `Rate limited. Waiting ${Math.ceil(waitMs / 1000)}s...`;
+                        await sleep(waitMs, signal);
+                        continue;
+                    }
+                }
+
+                if (!response.ok && response.status >= 500 && attempt < maxRetries) {
+                    attempt++;
+                    const waitMs = Math.min(15000, 500 * (2 ** attempt));
+                    await sleep(waitMs, signal);
+                    continue;
+                }
+
+                // If we're getting low on quota but not yet blocked, ease off a little.
+                if (!Number.isNaN(remaining) && remaining > 0 && remaining < 5) {
+                    await sleep(750, signal);
+                }
+
+                return response;
+            }
+        }
+
+        function sleep(ms, signal) {
+            return new Promise((resolve, reject) => {
+                const timer = setTimeout(resolve, ms);
+                if (signal) {
+                    signal.addEventListener('abort', () => {
+                        clearTimeout(timer);
+                        reject(new DOMException('Aborted', 'AbortError'));
+                    }, { once: true });
+                }
+            });
+        }
+
+        // ---------------------------------------------------------------
+        // Stage 1: fetch stargazers exactly as before, paginated
+        // ---------------------------------------------------------------
+        async function fetchStargazers(owner, repo, token, signal, onProgress) {
+            let page = 1;
+            let keepFetching = true;
+            const results = [];
+
+            while (keepFetching) {
+                onProgress(`Fetching Stargazers... Page ${page}`);
+                const url = `https://api.github.com/repos/${owner}/${repo}/stargazers?per_page=100&page=${page}`;
+                const response = await githubRequest(url, token, signal);
+
+                if (!response.ok) throw new Error(await response.text());
+
+                const data = await response.json();
+                if (data.length === 0) break;
+
+                results.push(...data);
+
+                if (data.length < 100) keepFetching = false;
+                page++;
+            }
+
+            return dedupeStargazers(results);
+        }
+
+        function dedupeStargazers(stars) {
+            const seen = new Set();
+            const unique = [];
+            for (const s of stars) {
+                const key = s.user && s.user.id != null ? s.user.id : s.user?.login;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                unique.push(s);
+            }
+            return unique;
+        }
+
+        // ---------------------------------------------------------------
+        // Stage 2: filter by date mode
+        // ---------------------------------------------------------------
+        function filterStars(stars, mode) {
+            if (mode === 'all') return stars;
+
+            const now = new Date();
+            const last24h = new Date(now.getTime() - (24 * 60 * 60 * 1000));
+
+            if (mode === '24h') {
+                return stars.filter(s => new Date(s.starred_at) >= last24h);
+            }
+
+            if (mode === 'custom') {
+                const start = new Date(document.getElementById('startDate').value);
+                const end = new Date(document.getElementById('endDate').value);
+                end.setHours(23, 59, 59);
+                return stars.filter(s => {
+                    const d = new Date(s.starred_at);
+                    return d >= start && d <= end;
+                });
+            }
+
+            return stars;
+        }
+
+        // ---------------------------------------------------------------
+        // Orchestration
+        // ---------------------------------------------------------------
+        async function fetchData(mode) {
+            const repoUrl = els.repoUrl().value;
+            const token = els.token().value;
+            const status = els.status();
+            const downloadContainer = els.downloadContainer();
+
+            if (!repoUrl || !token) {
+                alert("Please provide both the Repository URL and your PAT Token.");
+                return;
+            }
+
+            const matches = repoUrl.match(/github\.com\/([^/]+)\/([^/]+)/);
+            if (!matches) { alert("Invalid GitHub URL"); return; }
+            const [_, owner, repo] = matches;
+
+            activeController = new AbortController();
+            const signal = activeController.signal;
+
+            status.innerText = "Initializing fetch...";
+            downloadContainer.classList.add('hidden');
+            stargazersData = [];
+            setBusy(true);
+            setProgress(5);
+
+            try {
+                const rawStars = await fetchStargazers(owner, repo, token, signal, (msg) => {
+                    status.innerText = msg;
+                });
+
+                setProgress(70);
+                status.innerText = `Fetched ${rawStars.length.toLocaleString()} Stargazers`;
+
+                const filtered = filterStars(rawStars, mode);
+                stargazersData = filtered;
+
+                setProgress(100);
+                status.innerText = "";
+                document.getElementById('count').innerText = stargazersData.length;
+                downloadContainer.classList.remove('hidden');
+
+            } catch (err) {
+                if (err.name === 'AbortError') {
+                    status.innerText = "Fetch cancelled.";
+                } else {
+                    status.innerText = "Error: " + err.message;
+                    console.error(err);
+                }
+            } finally {
+                setBusy(false);
+                activeController = null;
+            }
+        }
+
+        // ---------------------------------------------------------------
+        // Export
+        // ---------------------------------------------------------------
+        function download(type) {
+            const separator = type === 'csv' ? ',' : '\t';
+            let content = `Username${separator}Date Starred${separator}Profile URL\n`;
+
+            stargazersData.forEach(s => {
+                content += `${s.user.login}${separator}${s.starred_at}${separator}${s.user.html_url}\n`;
+            });
+
+            const blob = new Blob([content], { type: 'text/plain' });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `keploy_stargazers_${formatDate(new Date())}.${type}`;
+            a.click();
+            window.URL.revokeObjectURL(url);
+        }
+
+        function formatDate(d) {
+            const yyyy = d.getFullYear();
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
+            const dd = String(d.getDate()).padStart(2, '0');
+            return `${yyyy}-${mm}-${dd}`;
+        }
+    </script>
+</body>
+</html>
